@@ -7,6 +7,63 @@ Local. Composable. Split by source (instead of untangled later).
 
 All Ears runs a small daemon that records the audio sources you configure (microphone, system audio, per-app audio, meeting-tab audio) for the duration of each recording session, each source as its own local stream. It transcribes live while you're in the call, and transcribes, cleans up, and summarises when the session ends.
 
+## What this fork adds
+
+This is [saadiq/all-ears](https://github.com/saadiq/all-ears), a fork of
+[tomelliot/all-ears](https://github.com/tomelliot/all-ears) that merges upstream
+regularly. On top of upstream it adds:
+
+- **A menu bar app (All Ears.app).** Start, pause, resume, rename, and end
+  sessions from the menu bar. Each session's progress through transcribe →
+  cleanup → summarise shows in the menu, and a submenu lists recent sessions
+  and their published notes. You get a notification when a summary lands, when
+  a stage fails, or when a recording is at risk. A daemon submenu restarts
+  `earsd`, opens its logs, and toggles launch at login. `make install`
+  installs the app; `make menubar` builds and installs it on its own.
+- **Native meeting detection.** `earsd` watches the audio input of each
+  configured `app:*` source: Zoom, Teams, Slack huddles, and FaceTime (through
+  its `avconferenced` media daemon). It needs no tap and no extra permission.
+  Within seconds of joining a call, the menu bar shows a prompt with **Start
+  Recording** and **Not Now**. If you accept, the app starts a session with
+  the app's audio plus your mic and runs the configured on-end chain. The
+  session ends on its own once the app has been quiet for `idle_grace_s`.
+- **Calendar enrichment.** A detected session is matched to a macOS Calendar
+  event, preferring one whose join link belongs to the app. The session takes
+  the event's title, and the invitees join its roster. The app asks for
+  calendar access once, and nothing leaves your Mac.
+- **A pipeline chain for any session.** Upstream runs the end-of-session chain
+  only for browser calls. Here any session can name its own chain at start
+  (`ears session start --source mic --on-end-stage transcribe --on-end-stage
+  cleanup --on-end-stage summarize`) or opt out with `--no-on-end`.
+  `ears status` reports the sources and chain the daemon is configured with,
+  and the pipeline views follow the chain each session asked for.
+- **Clearer attribution and failures.** Transcripts name an app source by its
+  configured label (`Zoom`) rather than its raw id. A source that fails to
+  start is recorded as `capture_failed` in the session's events and flagged
+  in the transcript. A silent app tap is no longer mistaken for a missing
+  permission. The session views also find summaries that a preset wrote to
+  its own `out` path.
+
+To turn on detection, declare the meeting apps as `app:*` sources.
+`[earsd.detection]` is on by default; these are its defaults:
+
+```toml
+[[earsd.source]]
+id    = "app:us.zoom.xos"
+class = "app"
+label = "Zoom"
+
+[earsd.detection]
+enabled      = true
+debounce_s   = 2    # seconds activity must persist before a meeting begins or ends
+idle_grace_s = 90   # seconds of app silence before a detected session auto-ends
+```
+
+The other apps' source ids are `app:com.microsoft.teams2` (Teams),
+`app:com.tinyspeck.slackmacgap` (Slack), and `app:com.apple.avconferenced`
+(FaceTime). The design is in
+[`docs/superpowers/specs/2026-08-17-native-meeting-detection-design.md`](docs/superpowers/specs/2026-08-17-native-meeting-detection-design.md).
+
 ## Why All Ears
 
 - **Small tools, not one app.** Capture, transcription, cleanup, and summarisation are separate command-line tools that read and write plain files, instead of one inscrutable binary. Script them, replace one, extend them.
