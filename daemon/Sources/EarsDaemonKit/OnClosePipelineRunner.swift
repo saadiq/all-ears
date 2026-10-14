@@ -110,6 +110,10 @@ public struct OnClosePipelineRunner: Sendable {
   /// reported, once, after the chain stops. A clean run hands it an empty
   /// list, so a rerun clears what an earlier run recorded.
   ///
+  /// `recordNotes` receives the paths summarize wrote, once, and only when
+  /// summarize succeeded: a failed rerun must not drop the claim an earlier
+  /// run's note still holds, because the note is still on disk.
+  ///
   /// - Returns: `true` iff `transcribe --session` exited 0 — the signal the
   ///   caller uses to stamp the session's transcript-completion marker (which
   ///   in turn starts the retention clock). LLM-stage failures are logged but
@@ -120,7 +124,8 @@ public struct OnClosePipelineRunner: Sendable {
     sessionID: String, stages: [OnEndStage],
     emptiness: TranscriptEmptinessPolicy = .defaults,
     context: String,
-    recordIssues: @Sendable ([PipelineIssue]) async -> Void = { _ in }
+    recordIssues: @Sendable ([PipelineIssue]) async -> Void = { _ in },
+    recordNotes: @Sendable ([String]) async -> Void = { _ in }
   ) async -> Bool {
     // Config validation (`EarsdConfigSchema`) rejects LLM stages without
     // transcribe; an empty list means the whole chain is off. Defensive here
@@ -128,16 +133,18 @@ public struct OnClosePipelineRunner: Sendable {
     guard stages.contains(.transcribe) else { return false }
 
     var issues: [PipelineIssue] = []
+    var notes: [String]? = nil
     let transcribed = await runChain(
       sessionID: sessionID, stages: stages, emptiness: emptiness, context: context,
-      issues: &issues)
+      issues: &issues, notes: &notes)
     await recordIssues(issues)
+    if let notes { await recordNotes(notes) }
     return transcribed
   }
 
   private func runChain(
     sessionID: String, stages: [OnEndStage], emptiness: TranscriptEmptinessPolicy,
-    context: String, issues: inout [PipelineIssue]
+    context: String, issues: inout [PipelineIssue], notes: inout [String]?
   ) async -> Bool {
     // The spawner owns the transcribe job's identity and hands it to the
     // child (`--job-id`), so the child's own events and the daemon's are one
@@ -233,6 +240,7 @@ public struct OnClosePipelineRunner: Sendable {
       if outcome.exitCode == 0 {
         let written = summarizeOutputs(
           stdout: outcome.stdout, sessionID: sessionID, context: context, issues: &issues)
+        notes = written
         await publishJob(
           JobPublishParams(
             job: jobID, kind: OnEndStage.summarize.rawValue, session: sessionID,
