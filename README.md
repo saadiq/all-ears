@@ -80,7 +80,7 @@ Requirements:
 - No model setup: the Parakeet speech model downloads automatically on the first transcription run.
 
 ```sh
-git clone https://github.com/tomelliot/all-ears.git
+git clone https://github.com/saadiq/all-ears.git
 cd all-ears
 make install
 ```
