@@ -199,6 +199,25 @@ public enum SessionPipeline {
     return nil
   }
 
+  /// Where `ears session retry` resumes: the first of transcribe, cleanup
+  /// and summarize that did not finish, read off
+  /// ``stages(session:artifacts:now:configuredChain:emptiness:)``. A stage the
+  /// session's chain never asked for has nothing to resume.
+  public static func retryStart(_ stages: [PipelineStage]) -> RetryStart {
+    for name in ["transcribe", "cleanup", "summarize"] {
+      guard let stage = stages.first(where: { $0.name == name }) else {
+        return .live  // a live session's view stops at capture
+      }
+      switch stage.state {
+      case .done, .notRequested: continue
+      case .skipped: return .emptyTranscript
+      case .waiting: return .live
+      case .failed, .missing, .running: return .from(name)
+      }
+    }
+    return .nothingToRetry
+  }
+
   // MARK: - Stage helpers
 
   /// The stages this session's on-end chain was ever going to run. Chain

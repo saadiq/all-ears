@@ -74,6 +74,18 @@ public enum PipelineStageState: String, Sendable, Equatable, Codable {
   case failed
 }
 
+/// ``SessionPipeline/retryStart(_:)``'s answer.
+public enum RetryStart: Sendable, Equatable {
+  /// Rerun from this stage (`transcribe`, `cleanup` or `summarize`).
+  case from(String)
+  /// Every stage finished.
+  case nothingToRetry
+  /// The daemon's emptiness gate stopped the chain on purpose.
+  case emptyTranscript
+  /// The session has not ended, so its chain has not run.
+  case live
+}
+
 /// A one-line pipeline outcome: a status glyph and its text.
 public struct PipelineOutcome: Sendable, Equatable {
   public var glyph: String
