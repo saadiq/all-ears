@@ -485,6 +485,32 @@ struct OnClosePipelineRunnerTests {
     #expect(runner.calls[0].arguments == [clean, "--select-preset", "--json"])
   }
 
+  @Test("a resumed chain reports its stages' jobs, as a fresh chain does")
+  func resumeReportsJobs() async throws {
+    let directory = try Self.makeTempDirectory("resume-jobs")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let transcript = try Self.makeTranscript(EmptySessionTranscripts.substantive, in: directory)
+    let clean = try Self.makeFile("t.clean.md", in: directory)
+    let note = try Self.makeFile("t.summary.md", in: directory)
+    let runner = ScriptedRunner([
+      Self.cleanupOutcome(clean),
+      SpawnOutcome(
+        exitCode: 0,
+        stdout: StageEnvelopeFixtures.summarizeSelectedPresetSuccess(
+          preset: "meeting", path: note)),
+    ])
+    let jobs = JobCollector()
+    let pipeline = OnClosePipelineRunner(
+      runProcess: runner.runner, publishJob: { jobs.append($0) })
+
+    _ = await pipeline.runOnEndChain(
+      sessionID: "b7acc61f", stages: OnEndStage.allCases,
+      entry: .resume(.cleanup, input: transcript), context: "session-retry")
+
+    #expect(jobs.snapshot.map(\.kind) == ["cleanup", "cleanup", "summarize", "summarize"])
+    #expect(jobs.snapshot.map(\.state) == [.started, .done, .started, .done])
+  }
+
   @Test("resuming from an input that is not on disk spawns nothing and records the failure")
   func resumeWithMissingInput() async throws {
     let runner = ScriptedRunner([])

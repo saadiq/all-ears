@@ -230,4 +230,37 @@ struct SessionPipelineChainTests {
         session: record, artifacts: emptyTranscript(), now: justAfter, configuredChain: fullChain)
         == PipelineOutcome(glyph: "\u{2013}", text: "empty, not cleaned"))
   }
+
+  // MARK: - retry start
+
+  @Test("retry has nothing to resume in stages the session's chain never asked for")
+  func retrySkipsUnrequestedStages() {
+    let transcribeOnly = session(trigger: .browserExtension, onEndStages: ["transcribe"])
+    var transcribed = capturedOnly()
+    transcribed.transcriptExists = true
+    #expect(
+      SessionPipeline.retryStart(
+        SessionPipeline.stages(
+          session: transcribeOnly, artifacts: transcribed, now: muchLater,
+          configuredChain: fullChain)) == .nothingToRetry)
+
+    let inert = session(trigger: .manual)
+    #expect(
+      SessionPipeline.retryStart(
+        SessionPipeline.stages(
+          session: inert, artifacts: capturedOnly(), now: muchLater, configuredChain: fullChain))
+        == .nothingToRetry)
+  }
+
+  @Test("retry resumes at the first requested stage that did not finish")
+  func retryStopsAtRequestedGap() {
+    let record = session(trigger: .manual, onEndStages: ["transcribe", "cleanup"])
+    var transcribed = capturedOnly()
+    transcribed.transcriptExists = true
+    #expect(
+      SessionPipeline.retryStart(
+        SessionPipeline.stages(
+          session: record, artifacts: transcribed, now: muchLater, configuredChain: fullChain))
+        == .from("cleanup"))
+  }
 }
