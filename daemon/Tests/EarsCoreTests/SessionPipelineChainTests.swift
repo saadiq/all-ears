@@ -230,4 +230,31 @@ struct SessionPipelineChainTests {
         session: record, artifacts: emptyTranscript(), now: justAfter, configuredChain: fullChain)
         == PipelineOutcome(glyph: "\u{2013}", text: "empty, not cleaned"))
   }
+
+  @Test("a forced retry that cleaned an empty transcript reads as cleaned, as its row does")
+  func forcedCleanupOfAnEmptyTranscriptReadsAsCleaned() {
+    let record = session(trigger: .manual, onEndStages: ["transcribe", "cleanup"])
+    var artifacts = emptyTranscript()
+    artifacts.cleanupExists = true
+    let stages = SessionPipeline.stages(
+      session: record, artifacts: artifacts, now: muchLater, configuredChain: fullChain)
+    #expect(stages[2].state == .done)
+    #expect(
+      SessionPipeline.outcome(
+        session: record, artifacts: artifacts, now: muchLater, configuredChain: fullChain)
+        == PipelineOutcome(glyph: "✓", text: "cleaned"))
+  }
+
+  @Test("a forced retry that summarized an empty transcript does not read as not summarized")
+  func forcedSummarizeOfAnEmptyTranscriptIsNotCalledSkipped() {
+    let record = session(trigger: .manual, onEndStages: ["transcribe", "summarize"])
+    var artifacts = emptyTranscript()
+    artifacts.summaryCount = 1  // written, but its `note:` stamp did not land
+    let stages = SessionPipeline.stages(
+      session: record, artifacts: artifacts, now: muchLater, configuredChain: fullChain)
+    #expect(stages[3].state == .done)
+    let outcome = SessionPipeline.outcome(
+      session: record, artifacts: artifacts, now: muchLater, configuredChain: fullChain)
+    #expect(outcome.text == "transcribed, no note")
+  }
 }

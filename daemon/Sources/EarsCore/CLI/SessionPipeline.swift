@@ -144,10 +144,10 @@ public enum SessionPipeline {
   /// The outcome of an ended, note-less session, read against the last stage
   /// it asked for.
   ///
-  /// - Parameter skipped: whether the daemon's emptiness gate stopped the
-  ///   chain after transcribe. A gated session has its transcript and will
-  ///   never have a note, so saying "summarizing" of it would be a wait that
-  ///   never ends.
+  /// - Parameter skipped: whether the transcript falls under the daemon's
+  ///   emptiness gate. A gated session has its transcript and will never have
+  ///   a note, so saying "summarizing" of it would be a wait that never ends —
+  ///   unless a retry ran the stages anyway, and then what ran, ran.
   private static func endedOutcome(
     session: Session, artifacts: SessionArtifacts, expected: Set<OnEndStage>, recent: Bool,
     skipped: Bool
@@ -169,7 +169,9 @@ public enum SessionPipeline {
         : PipelineOutcome(glyph: "–", text: "no transcript")
     }
     if expected.contains(.summarize) {
-      if skipped { return PipelineOutcome(glyph: "–", text: "empty, not summarized") }
+      if skipped, artifacts.summaryCount == 0 {
+        return PipelineOutcome(glyph: "–", text: "empty, not summarized")
+      }
       return recent
         ? PipelineOutcome(glyph: "·", text: "summarizing")
         : PipelineOutcome(glyph: "–", text: "transcribed, no note")
@@ -178,8 +180,8 @@ public enum SessionPipeline {
       return handRun(session: session, artifacts: artifacts)
         ?? PipelineOutcome(glyph: "✓", text: "transcribed")
     }
-    if skipped { return PipelineOutcome(glyph: "–", text: "empty, not cleaned") }
     guard artifacts.cleanupExists else {
+      if skipped { return PipelineOutcome(glyph: "–", text: "empty, not cleaned") }
       return recent
         ? PipelineOutcome(glyph: "·", text: "cleaning")
         : PipelineOutcome(glyph: "–", text: "transcribed, not cleaned")
