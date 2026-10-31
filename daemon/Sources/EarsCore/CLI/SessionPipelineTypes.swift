@@ -80,8 +80,9 @@ public enum RetryStart: Sendable, Equatable {
   case from(String)
   /// Every stage finished.
   case nothingToRetry
-  /// The daemon's emptiness gate stopped the chain on purpose.
-  case emptyTranscript
+  /// The daemon's emptiness gate stopped the chain on purpose; `--from` this
+  /// stage, the first one it stopped, runs it anyway.
+  case emptyTranscript(from: String)
   /// The session has not ended, so its chain has not run.
   case live
 }

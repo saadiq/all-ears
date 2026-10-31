@@ -629,10 +629,10 @@ struct SessionRetryCommand: AsyncParsableCommand {
           "error: every stage of '\(session.title)' finished; "
             + "pass --from <stage> to rerun one anyway")
         throw ExitCode(1)
-      case .emptyTranscript:
+      case .emptyTranscript(let first):
         ControlClientRuntime.writeStderr(
-          "error: '\(session.title)' was not summarized because its transcript is empty; "
-            + "pass --from cleanup to summarize it anyway")
+          "error: '\(session.title)' stopped after transcribe because its transcript is empty; "
+            + "pass --from \(first) to run the rest anyway")
         throw ExitCode(1)
       case .live:
         ControlClientRuntime.writeStderr(

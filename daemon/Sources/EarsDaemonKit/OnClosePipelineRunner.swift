@@ -183,11 +183,12 @@ public struct OnClosePipelineRunner: Sendable {
           input: input, sessionID: sessionID, context: context, issues: &issues, notes: &notes)
         return false
       }
-      // `.cleanup`: `input` is the transcript, and the chain runs on from
-      // the emptiness gate exactly as it does after a fresh transcribe.
+      // `.cleanup`: `input` is the transcript. The emptiness gate is off: it
+      // stops a chain nobody is watching, and a retry is someone asking for
+      // these stages — as a resume at summarize already is.
       await runAfterTranscribe(
-        transcriptPath: input, sessionID: sessionID, stages: stages, emptiness: emptiness,
-        context: context, issues: &issues, notes: &notes)
+        transcriptPath: input, sessionID: sessionID, stages: stages,
+        emptiness: .disabled, context: context, issues: &issues, notes: &notes)
       return false
     }
 

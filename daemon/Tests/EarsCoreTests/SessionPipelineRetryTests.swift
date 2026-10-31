@@ -40,6 +40,15 @@ struct SessionPipelineRetryTests {
     return artifacts
   }
 
+  /// A transcript the daemon's emptiness gate stops: the `c08595c8` shape.
+  private func emptyTranscript() -> SessionArtifacts {
+    var artifacts = transcribed()
+    artifacts.transcriptSegments = 1
+    artifacts.transcriptWords = 1
+    artifacts.transcriptSpeechSeconds = 0.556
+    return artifacts
+  }
+
   private func retryStart(_ record: Session, _ artifacts: SessionArtifacts) -> RetryStart {
     SessionPipeline.retryStart(
       SessionPipeline.stages(
@@ -57,5 +66,11 @@ struct SessionPipelineRetryTests {
   func retryStopsAtRequestedGap() {
     let record = session(trigger: .manual, onEndStages: ["transcribe", "cleanup"])
     #expect(retryStart(record, transcribed()) == .from("cleanup"))
+  }
+
+  @Test("an empty transcript's retry hint names the first stage the chain asked for")
+  func emptyTranscriptNamesTheChainsFirstStage() {
+    let record = session(trigger: .manual, onEndStages: ["transcribe", "summarize"])
+    #expect(retryStart(record, emptyTranscript()) == .emptyTranscript(from: "summarize"))
   }
 }

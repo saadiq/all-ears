@@ -210,7 +210,7 @@ public enum SessionPipeline {
       }
       switch stage.state {
       case .done, .notRequested: continue
-      case .skipped: return .emptyTranscript
+      case .skipped: return .emptyTranscript(from: name)
       case .waiting: return .live
       case .failed, .missing, .running: return .from(name)
       }

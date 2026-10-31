@@ -347,7 +347,7 @@ struct SessionPipelineTests {
     let empty = SessionPipeline.stages(
       session: session(), artifacts: emptyTranscriptArtifacts(), now: muchLater,
       configuredChain: fullChain)
-    #expect(SessionPipeline.retryStart(empty) == .emptyTranscript)
+    #expect(SessionPipeline.retryStart(empty) == .emptyTranscript(from: "cleanup"))
 
     let live = SessionPipeline.stages(
       session: session(state: .active), artifacts: SessionArtifacts(), now: justAfter,

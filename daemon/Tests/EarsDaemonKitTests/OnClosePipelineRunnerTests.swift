@@ -87,6 +87,13 @@ struct OnClosePipelineRunnerTests {
     SpawnOutcome(exitCode: 0, stdout: StageEnvelopeFixtures.cleanupSuccess(output: path))
   }
 
+  /// `transcribeOutcome(_:)`'s summarize twin, for a single selected preset.
+  private static func summarizeOutcome(_ path: String) -> SpawnOutcome {
+    SpawnOutcome(
+      exitCode: 0,
+      stdout: StageEnvelopeFixtures.summarizeSelectedPresetSuccess(preset: "meeting", path: path))
+  }
+
   /// A fresh per-test temp directory; callers remove it in a `defer`.
   private static func makeTempDirectory(_ label: String) throws -> URL {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(
@@ -494,10 +501,7 @@ struct OnClosePipelineRunnerTests {
     let note = try Self.makeFile("t.summary.md", in: directory)
     let runner = ScriptedRunner([
       Self.cleanupOutcome(clean),
-      SpawnOutcome(
-        exitCode: 0,
-        stdout: StageEnvelopeFixtures.summarizeSelectedPresetSuccess(
-          preset: "meeting", path: note)),
+      Self.summarizeOutcome(note),
     ])
     let jobs = JobCollector()
     let pipeline = OnClosePipelineRunner(
@@ -509,6 +513,26 @@ struct OnClosePipelineRunnerTests {
 
     #expect(jobs.snapshot.map(\.kind) == ["cleanup", "cleanup", "summarize", "summarize"])
     #expect(jobs.snapshot.map(\.state) == [.started, .done, .started, .done])
+  }
+
+  @Test("resuming at cleanup runs an empty transcript anyway: the retry asked by name")
+  func resumeAtCleanupPassesTheEmptinessGate() async throws {
+    let directory = try Self.makeTempDirectory("resume-empty")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let transcript = try Self.makeTranscript(EmptySessionTranscripts.oneWord, in: directory)
+    let clean = try Self.makeFile("t.clean.md", in: directory)
+    let note = try Self.makeFile("t.summary.md", in: directory)
+    let runner = ScriptedRunner([
+      Self.cleanupOutcome(clean),
+      Self.summarizeOutcome(note),
+    ])
+    let pipeline = OnClosePipelineRunner(runProcess: runner.runner)
+
+    _ = await pipeline.runOnEndChain(
+      sessionID: "c08595c8", stages: OnEndStage.allCases,
+      entry: .resume(.cleanup, input: transcript), context: "session-retry")
+
+    #expect(runner.calls.map(\.name) == ["cleanup", "summarize"])
   }
 
   @Test("resuming from an input that is not on disk spawns nothing and records the failure")

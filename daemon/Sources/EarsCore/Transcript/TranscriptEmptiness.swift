@@ -38,6 +38,9 @@ public struct TranscriptEmptinessPolicy: Sendable, Hashable {
   /// prompted the gate (0 words / 0s, and 1 word / 0.556s).
   public static let defaults = TranscriptEmptinessPolicy(minWords: 10, minSpeechSeconds: 5)
 
+  /// No gate: every transcript reads as substantive.
+  public static let disabled = TranscriptEmptinessPolicy(minWords: 0, minSpeechSeconds: 0)
+
   /// Whether either half of the test is live. `false` means every transcript
   /// reads as substantive, which is the pre-gate behaviour.
   public var isEnabled: Bool { minWords > 0 || minSpeechSeconds > 0 }
