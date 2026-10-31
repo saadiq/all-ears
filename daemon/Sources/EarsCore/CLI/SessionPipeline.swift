@@ -225,10 +225,7 @@ public enum SessionPipeline {
   private static func expectedStages(
     session: Session, configuredChain: [OnEndStage]
   ) -> Set<OnEndStage> {
-    Set(
-      OnEndChainPolicy.stages(
-        declared: session.onEndStages, trigger: session.trigger, configured: configuredChain
-      ).stages)
+    Set(OnEndChainPolicy.stages(for: session, configured: configuredChain).stages)
   }
 
   private static func notRequestedStage(name: String) -> PipelineStage {

@@ -483,8 +483,7 @@ public actor EarsDaemon {
     // honoured even on a daemon whose configured default is empty.
     let configuredStages = configuration.onEndStages
     let onSessionEnded: SessionRegistry.EndedHook? = { [weak self, log] session in
-      let resolved = OnEndChainPolicy.stages(
-        declared: session.onEndStages, trigger: session.trigger, configured: configuredStages)
+      let resolved = OnEndChainPolicy.stages(for: session, configured: configuredStages)
       for problem in resolved.problems {
         log("session.end on_end_stages: session=\(session.id) \(problem)")
       }
@@ -1294,10 +1293,7 @@ public actor EarsDaemon {
     guard let sessionRegistry else { throw SessionRetryError.noRegistry }
     let session = try await sessionRegistry.get(id: params.session)
     guard session.state == .ended else { throw SessionRetryError.notEnded(session.id) }
-    let stages = OnEndChainPolicy.stages(
-      declared: session.onEndStages, trigger: session.trigger,
-      configured: configuration.onEndStages
-    ).stages
+    let stages = OnEndChainPolicy.stages(for: session, configured: configuration.onEndStages).stages
     guard !stages.isEmpty else { throw SessionRetryError.chainDisabled }
     guard let from = OnEndStage(rawValue: params.from) else {
       throw SessionRetryError.unknownStage(params.from)

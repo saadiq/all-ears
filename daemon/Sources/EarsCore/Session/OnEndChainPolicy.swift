@@ -37,6 +37,13 @@ public enum OnEndChainPolicy {
     return OnEndStage.resolveList(declared)
   }
 
+  /// ``stages(declared:trigger:configured:)`` for a session record.
+  public static func stages(
+    for session: Session, configured: [OnEndStage]
+  ) -> (stages: [OnEndStage], problems: [String]) {
+    stages(declared: session.onEndStages, trigger: session.trigger, configured: configured)
+  }
+
   /// The chain `[earsd.sessions] on_end_stages` configures, from the raw
   /// config list — `nil` for an absent key, which is not the same answer as an
   /// explicit `[]`: nothing configured inherits the full chain, while `[]` is
