@@ -77,7 +77,7 @@ public struct SessionScanEnvironment: Sendable {
   /// file its `notes` template resolves to, so the two compose textually; an
   /// `out` that uses `{notes}` on a preset with no `notes` names no file and
   /// is dropped. (`summarize` may also *locate* a note near the templated
-  /// path; that file is found through the cleaned copy's `note:` link.)
+  /// path; that file is found through the `note:` link summarize stamps.)
   private static func summaryOutputs(_ config: ConfigValue) -> [PathTemplate] {
     guard case .array(let presets)? = nestedValue(config, ["summarize", "preset"]) else {
       return []

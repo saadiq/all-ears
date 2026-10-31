@@ -17,6 +17,8 @@ This document defines the on-disk contract. Because the storage layout *is* the 
       transcript.json                #   intermediate; kept forever, never swept
       transcript.clean.json          # the cleaned transcript's JSON sidecar (from `cleanup`) —
                                      #   machine-facing, so it stays here, not in the vault
+      transcript.summary.md          # a summary's default home when the session's chain has
+                                     #   no cleanup, so `summarize` read the raw transcript
       mic.follow.transcript.md       # a `transcribe --follow` run's live transcript,
                                      #   one per followed source
       sources/                       # AUDIO — deleted as one unit by retention

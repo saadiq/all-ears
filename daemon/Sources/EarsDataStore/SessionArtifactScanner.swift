@@ -120,25 +120,33 @@ public enum SessionArtifactScanner {
       }
     }
 
+    // A chain with no cleanup summarizes the transcript itself, so that is the
+    // document summarize stamped its `note:` link into.
+    if artifacts.noteLink == nil { artifacts.noteLink = frontmatter.note }
+
     // Summaries are looked up whether or not the cleaned copy is still where
     // cleanup put it: a summary the user filed elsewhere still opens.
     artifacts.summaryPaths = summaryPaths(
-      environment: environment, context: context, cleanupURL: cleanupURL,
-      noteLink: artifacts.noteLink)
+      session: session, environment: environment, context: context, cleanupURL: cleanupURL,
+      transcriptURL: transcriptURL, noteLink: artifacts.noteLink)
     artifacts.summaryCount = artifacts.summaryPaths.count
   }
 
   /// Every summary on disk for this transcript. A preset that names its own
   /// `out` can write anywhere (an Obsidian daily note, say), so those are
-  /// listed outright, first, followed by the file the cleaned copy's `note:`
-  /// link names (where `summarize` actually wrote, even when it located a
-  /// note the config alone cannot predict); the rest land as `<stem>.summary.md` /
-  /// `<stem>.<preset>.summary.md` siblings of the cleaned transcript
-  /// (SummarizePipeline's default naming) and are swept, so a summary written
-  /// under a preset since renamed still opens. Each path appears once.
+  /// listed outright, first, followed by the file the `note:` link names and
+  /// the paths the session recorded as `published_notes` (where `summarize`
+  /// actually wrote, even when it located a note the config alone cannot
+  /// predict; a vault-relative link only resolves from inside the vault, and
+  /// the transcript of a chain with no cleanup is not); the rest land as
+  /// `<stem>.summary.md` / `<stem>.<preset>.summary.md` siblings of the cleaned
+  /// transcript (SummarizePipeline's default naming) and are swept, so a
+  /// summary written under a preset since renamed still opens. The transcript's
+  /// siblings are swept too: summarize reads it directly when the chain has no
+  /// cleanup. Each path appears once.
   private static func summaryPaths(
-    environment: SessionScanEnvironment, context: PathTemplate.Context, cleanupURL: URL,
-    noteLink: String?
+    session: Session, environment: SessionScanEnvironment, context: PathTemplate.Context,
+    cleanupURL: URL, transcriptURL: URL, noteLink: String?
   ) -> [String] {
     var seen = Set<String>()
     var paths: [String] = []
@@ -155,9 +163,14 @@ public enum SessionArtifactScanner {
     {
       add(path)
     }
-    let directory = cleanupURL.deletingLastPathComponent()
-    if let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) {
-      let stem = CleanupPublishedPath.documentStem(cleanupURL)
+    for path in session.publishedNotes where isRegularFile(path) {
+      add(path)
+    }
+    for document in [cleanupURL, transcriptURL] {
+      let directory = document.deletingLastPathComponent()
+      guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path)
+      else { continue }
+      let stem = CleanupPublishedPath.documentStem(document)
       for name in SummarySiblings.select(filenames: names, stem: stem) {
         add(directory.appendingPathComponent(name).path)
       }

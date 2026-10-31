@@ -28,12 +28,13 @@ public struct SessionArtifacts: Sendable, Equatable {
   public var cleanupExists = false
   /// Turn count parsed from the cleaned transcript, when it parsed.
   public var cleanupSegments: Int?
-  /// `*.summary.md` siblings derived from the cleaned transcript.
+  /// Summaries found on disk, for the cleaned transcript or the transcript.
   public var summaryCount = 0
-  /// Absolute paths of the summaries beside the cleaned transcript, sorted.
+  /// Absolute paths of those summaries.
   public var summaryPaths: [String] = []
-  /// The `note:` frontmatter link stamped into the cleaned transcript by
-  /// `summarize` — the published note, in wikilink or absolute-path form.
+  /// The `note:` frontmatter link `summarize` stamped into the document it read
+  /// (the cleaned transcript, else the transcript) — the published note, in
+  /// wikilink or absolute-path form.
   public var noteLink: String?
 
   public init() {}

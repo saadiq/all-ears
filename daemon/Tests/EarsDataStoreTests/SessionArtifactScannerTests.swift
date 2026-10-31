@@ -124,6 +124,66 @@ struct SessionArtifactScannerTests {
     #expect(artifacts.summaryCount == 3)
   }
 
+  @Test("a summary written beside the transcript counts, with or without a stamped link")
+  func summaryBesideTheTranscriptCounts() throws {
+    let (environment, session, published) = try Self.makeStore()
+    defer { try? FileManager.default.removeItem(at: environment.dataRoot) }
+    for name in ["notes.md", "notes.summary.md", "notes.brief.summary.md"] {
+      try FileManager.default.removeItem(at: published.appendingPathComponent(name))
+    }
+    let summary = DataStoreLayout.sessionTranscriptFile(
+      dataRoot: environment.dataRoot, sessionID: session.id
+    ).deletingLastPathComponent().appendingPathComponent("transcript.summary.md")
+    try Data("x".utf8).write(to: summary)
+
+    let artifacts = SessionArtifactScanner.scan(session: session, environment: environment)
+
+    #expect(artifacts.summaryPaths == [summary.path])
+  }
+
+  @Test("a chain with no cleanup finds its note on the transcript summarize read")
+  func noteLinkFallsBackToTheTranscript() throws {
+    let (environment, session, published) = try Self.makeStore()
+    defer { try? FileManager.default.removeItem(at: environment.dataRoot) }
+    try FileManager.default.removeItem(at: published.appendingPathComponent("notes.md"))
+    let stamped = TranscriptFrontmatterEditor.settingNote(
+      "[[notes]]", in: EmptySessionTranscripts.substantive)
+    try Data(stamped.utf8).write(
+      to: DataStoreLayout.sessionTranscriptFile(
+        dataRoot: environment.dataRoot, sessionID: session.id))
+
+    let artifacts = SessionArtifactScanner.scan(session: session, environment: environment)
+
+    #expect(!artifacts.cleanupExists)
+    #expect(artifacts.noteLink == "[[notes]]")
+  }
+
+  @Test("a note the session recorded is listed even when its vault-relative link cannot resolve")
+  func recordedNoteIsListed() throws {
+    let (environment, recorded, published) = try Self.makeStore()
+    defer { try? FileManager.default.removeItem(at: environment.dataRoot) }
+    var session = recorded
+    for name in ["notes.md", "notes.summary.md", "notes.brief.summary.md"] {
+      try FileManager.default.removeItem(at: published.appendingPathComponent(name))
+    }
+    // The link names a vault, but the transcript it is stamped on and the
+    // cleanup template both live outside one, so nothing can root it.
+    let stamped = TranscriptFrontmatterEditor.settingNote(
+      "[[daily/2026-08-20.md]]", in: EmptySessionTranscripts.substantive)
+    try Data(stamped.utf8).write(
+      to: DataStoreLayout.sessionTranscriptFile(
+        dataRoot: environment.dataRoot, sessionID: session.id))
+    let note = environment.dataRoot.appendingPathComponent("vault/daily/2026-08-20.md")
+    try FileManager.default.createDirectory(
+      at: note.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("x".utf8).write(to: note)
+    session.publishedNotes = [note.path, "/nonexistent/gone.md"]
+
+    let artifacts = SessionArtifactScanner.scan(session: session, environment: environment)
+
+    #expect(artifacts.summaryPaths == [note.path])
+  }
+
   @Test("the note the cleaned copy links to is listed, as summarize found it")
   func noteLinkedSummary() throws {
     let (environment, session, published) = try Self.makeStore()
