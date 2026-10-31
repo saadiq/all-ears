@@ -218,6 +218,29 @@ public enum SessionPipeline {
     return .nothingToRetry
   }
 
+  /// The file a retry from `stage` hands the resumed stage. Summarize reads a
+  /// cleaned transcript, even one run by hand, whose path only the client's
+  /// config can resolve; a chain with no cleanup leaves the daemon to default
+  /// to the transcript. A stage name this build does not know passes through,
+  /// for the daemon to refuse.
+  public static func retryInput(
+    stage: OnEndStage?, session: Session, artifacts: SessionArtifacts,
+    configuredChain: [OnEndStage]
+  ) -> RetryInput {
+    switch stage {
+    case .cleanup:
+      return .input(artifacts.transcriptPath)
+    case .summarize:
+      if artifacts.cleanupExists, let cleanupPath = artifacts.cleanupPath {
+        return .input(cleanupPath)
+      }
+      return expectedStages(session: session, configuredChain: configuredChain).contains(.cleanup)
+        ? .needsCleanup : .input(nil)
+    case .transcribe, nil:
+      return .input(nil)
+    }
+  }
+
   // MARK: - Stage helpers
 
   /// The stages this session's on-end chain was ever going to run. Chain

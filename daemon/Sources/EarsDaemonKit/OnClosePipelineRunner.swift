@@ -39,8 +39,9 @@ public struct SpawnOutcome: Sendable, Equatable {
 public enum ChainEntry: Sendable, Equatable {
   /// The whole chain, from `transcribe --session`.
   case transcribe
-  /// A later stage, fed `input`: the transcript for `.cleanup`, the cleaned
-  /// transcript for `.summarize`.
+  /// A later stage, fed `input`: the transcript for `.cleanup`; for
+  /// `.summarize` the cleaned transcript, or the transcript when the chain has
+  /// no cleanup.
   case resume(OnEndStage, input: String)
 }
 

@@ -642,18 +642,16 @@ struct SessionRetryCommand: AsyncParsableCommand {
     }
 
     let input: String?
-    switch stage {
-    case "cleanup":
-      input = artifacts.transcriptPath
-    case "summarize":
-      guard artifacts.cleanupExists, let cleanupPath = artifacts.cleanupPath else {
-        ControlClientRuntime.writeStderr(
-          "error: no cleaned transcript for '\(session.title)'; retry from cleanup instead")
-        throw ExitCode(1)
-      }
-      input = cleanupPath
-    default:
-      input = nil
+    switch SessionPipeline.retryInput(
+      stage: OnEndStage(rawValue: stage), session: session, artifacts: artifacts,
+      configuredChain: environment.onEndChain)
+    {
+    case .input(let path):
+      input = path
+    case .needsCleanup:
+      ControlClientRuntime.writeStderr(
+        "error: no cleaned transcript for '\(session.title)'; retry from cleanup instead")
+      throw ExitCode(1)
     }
 
     let debug = options.debug

@@ -177,8 +177,9 @@ public struct SessionRenameParams: Sendable, Hashable, Codable {
 
 /// `session.retry` params: rerun an ended session's on-end chain from
 /// `from` (`transcribe`, `cleanup` or `summarize`). `input` is the artifact
-/// the resumed stage reads — the transcript for `cleanup`, the cleaned
-/// transcript for `summarize` — and is ignored for `transcribe`.
+/// the resumed stage reads — the transcript for `cleanup`; for `summarize`
+/// the cleaned transcript, or the transcript when the session's chain has no
+/// cleanup — and is ignored for `transcribe`.
 public struct SessionRetryParams: Sendable, Hashable, Codable {
   public var session: String
   public var from: String

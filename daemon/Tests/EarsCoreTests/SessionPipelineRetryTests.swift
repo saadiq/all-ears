@@ -2,8 +2,8 @@ import Testing
 
 @testable import EarsCore
 
-/// Where `ears session retry` resumes, read against the on-end chain a session
-/// declared.
+/// Where `ears session retry` resumes and what it hands the resumed stage, read
+/// against the on-end chain a session declared.
 @Suite("SessionPipeline retry")
 struct SessionPipelineRetryTests {
   /// 2026-08-17T15:01:00Z.
@@ -55,6 +55,13 @@ struct SessionPipelineRetryTests {
         session: record, artifacts: artifacts, now: muchLater, configuredChain: fullChain))
   }
 
+  private func retryInput(
+    _ stage: OnEndStage, _ record: Session, _ artifacts: SessionArtifacts
+  ) -> RetryInput {
+    SessionPipeline.retryInput(
+      stage: stage, session: record, artifacts: artifacts, configuredChain: fullChain)
+  }
+
   @Test("retry has nothing to resume in stages the session's chain never asked for")
   func retrySkipsUnrequestedStages() {
     let transcribeOnly = session(trigger: .browserExtension, onEndStages: ["transcribe"])
@@ -72,5 +79,33 @@ struct SessionPipelineRetryTests {
   func emptyTranscriptNamesTheChainsFirstStage() {
     let record = session(trigger: .manual, onEndStages: ["transcribe", "summarize"])
     #expect(retryStart(record, emptyTranscript()) == .emptyTranscript(from: "summarize"))
+  }
+
+  @Test("retrying summarize with no cleanup in the chain leaves the input to the daemon")
+  func summarizeWithoutCleanupLeavesInputToDaemon() {
+    let record = session(trigger: .manual, onEndStages: ["transcribe", "summarize"])
+    #expect(retryInput(.summarize, record, transcribed()) == .input(nil))
+  }
+
+  @Test("retrying summarize prefers a cleaned transcript, even one run by hand")
+  func summarizePrefersCleaned() {
+    let record = session(trigger: .manual, onEndStages: ["transcribe", "summarize"])
+    var artifacts = transcribed()
+    artifacts.cleanupPath = "/out/notes.md"
+    artifacts.cleanupExists = true
+    #expect(retryInput(.summarize, record, artifacts) == .input("/out/notes.md"))
+  }
+
+  @Test("retrying summarize asks for cleanup first when the chain publishes a cleaned copy")
+  func summarizeNeedsCleanup() {
+    let full = session(trigger: .manual, onEndStages: ["transcribe", "cleanup", "summarize"])
+    #expect(retryInput(.summarize, full, transcribed()) == .needsCleanup)
+  }
+
+  @Test("cleanup reads the transcript and transcribe reads nothing")
+  func otherStagesInputs() {
+    let record = session(trigger: .browserExtension)
+    #expect(retryInput(.cleanup, record, transcribed()) == .input("/data/transcript.md"))
+    #expect(retryInput(.transcribe, record, transcribed()) == .input(nil))
   }
 }

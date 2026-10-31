@@ -87,6 +87,15 @@ public enum RetryStart: Sendable, Equatable {
   case live
 }
 
+/// ``SessionPipeline/retryInput(stage:session:artifacts:configuredChain:)``'s
+/// answer.
+public enum RetryInput: Sendable, Equatable {
+  /// Send this as `session.retry`'s `input`; `nil` leaves it to the daemon.
+  case input(String?)
+  /// Summarize reads a cleaned transcript that does not exist yet.
+  case needsCleanup
+}
+
 /// A one-line pipeline outcome: a status glyph and its text.
 public struct PipelineOutcome: Sendable, Equatable {
   public var glyph: String

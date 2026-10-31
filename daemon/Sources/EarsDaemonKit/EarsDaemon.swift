@@ -1286,9 +1286,9 @@ public actor EarsDaemon {
   /// `session.retry`: reruns an ended session's on-end chain from
   /// `params.from` and returns the session once the chain stops. Resuming at
   /// `cleanup` reads the session's own transcript unless `params.input`
-  /// names another; resuming at `summarize` needs `params.input`, because
-  /// the cleaned transcript's published path is the client's config to
-  /// resolve.
+  /// names another. So does resuming at `summarize` when the chain has no
+  /// cleanup; otherwise it needs `params.input`, because the cleaned
+  /// transcript's published path is the client's config to resolve.
   func retrySession(_ params: SessionRetryParams) async throws -> Session {
     guard let sessionRegistry else { throw SessionRetryError.noRegistry }
     let session = try await sessionRegistry.get(id: params.session)
@@ -1300,19 +1300,19 @@ public actor EarsDaemon {
     }
     guard stages.contains(from) else { throw SessionRetryError.stageNotConfigured(from) }
 
+    let transcript = DataStoreLayout.sessionTranscriptFile(
+      dataRoot: configuration.dataRoot, sessionID: session.id
+    ).path
     let entry: ChainEntry
     switch from {
     case .transcribe:
       entry = .transcribe
     case .cleanup:
-      entry = .resume(
-        .cleanup,
-        input: params.input
-          ?? DataStoreLayout.sessionTranscriptFile(
-            dataRoot: configuration.dataRoot, sessionID: session.id
-          ).path)
+      entry = .resume(.cleanup, input: params.input ?? transcript)
     case .summarize:
-      guard let input = params.input else { throw SessionRetryError.missingInput(from) }
+      guard let input = params.input ?? (stages.contains(.cleanup) ? nil : transcript) else {
+        throw SessionRetryError.missingInput(from)
+      }
       entry = .resume(.summarize, input: input)
     }
 

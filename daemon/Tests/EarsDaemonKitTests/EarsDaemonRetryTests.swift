@@ -58,6 +58,36 @@ struct EarsDaemonRetryTests {
     await daemon.stop()
   }
 
+  @Test("summarize defaults to the session's transcript when its chain has no cleanup")
+  func summarizeWithoutCleanupDefaultsToTranscript() async throws {
+    let (daemon, dataRoot) = try await makeDaemon(
+      configured: [], trigger: .manual, declared: ["transcribe", "summarize"])
+    defer { try? FileManager.default.removeItem(at: dataRoot) }
+
+    let retried = try await daemon.retrySession(
+      SessionRetryParams(session: sessionID, from: "summarize", input: nil))
+
+    // No transcript was seeded, so the chain stops at the path it resolved.
+    let issue = try #require(retried.pipelineIssues.first)
+    #expect(issue.stage == "summarize")
+    let transcript = DataStoreLayout.sessionTranscriptFile(dataRoot: dataRoot, sessionID: sessionID)
+    #expect(issue.message.contains(transcript.path))
+    await daemon.stop()
+  }
+
+  @Test("summarize still needs its input named when the chain publishes a cleaned copy")
+  func summarizeWithCleanupNeedsInput() async throws {
+    let (daemon, dataRoot) = try await makeDaemon(
+      configured: [], trigger: .manual, declared: ["transcribe", "cleanup", "summarize"])
+    defer { try? FileManager.default.removeItem(at: dataRoot) }
+
+    await #expect(throws: SessionRetryError.missingInput(.summarize)) {
+      _ = try await daemon.retrySession(
+        SessionRetryParams(session: sessionID, from: "summarize", input: nil))
+    }
+    await daemon.stop()
+  }
+
   @Test("an inert manual session has no chain to retry, whatever the configured default")
   func undeclaredManualSessionRefuses() async throws {
     let (daemon, dataRoot) = try await makeDaemon(
