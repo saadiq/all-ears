@@ -1,22 +1,34 @@
 import { defineContentScript } from "#imports";
 import { claimEpoch } from "../lib/epoch";
-import { installHook, hookDebugState, livePeerConnections, liveTracks } from "../lib/rtc-hook";
+import {
+  installHook,
+  hookDebugState,
+  livePeerConnections,
+  liveTracks,
+  onRemoteAudioStream,
+  watchJvbDataChannels,
+} from "../lib/rtc-hook";
 import { setMeetGraphSinks, stopMeetGraphProbe } from "../lib/meet-webaudio-probe";
 import { initCapture, captureDebugState, __devCaptureStream } from "../lib/audio-tap";
 import {
   attributionDebugState,
   exportAttributionLog,
+  flushAttribution,
+  recordAttribution,
+  setAttributionMeetingLive,
   setAttributionPlatform,
 } from "../lib/attribution-recorder";
+import { trackSnapshot } from "../lib/track-provenance";
 import { mainPerf } from "../lib/perf-main";
 import { selectAdapter, type PlatformAdapter } from "../lib/identity/adapter";
 import { MeetMeetingIdWatcher } from "../lib/identity/meet-meeting-id";
 import { MeetMeetingTitleWatcher } from "../lib/identity/meet-meeting-title";
 import { startMeetSpeakingWatch } from "../lib/identity/meet-speaking-dom";
-import { isControlEnvelope, isMainEnvelope, postToIsolated, type Platform } from "../lib/protocol";
+import { isControlEnvelope, isMainEnvelope, postToIsolated, type MainMessage, type Platform } from "../lib/protocol";
 import { createBatcher, installConsoleTap } from "../lib/debug-log";
 import { perfTag, setPerfState } from "../lib/perf-main";
 import { parseZoomMeetingId } from "../lib/identity/zoom";
+import { ZoomMeetingTitleWatcher, ZoomRosterWatcher } from "../lib/identity/zoom-dom";
 import { TeamsMeetingIdWatcher, type TeamsIdSources } from "../lib/identity/teams-meeting-id";
 import { TeamsMeetingTitleWatcher } from "../lib/identity/teams-meeting-title";
 // Side-effect imports: each adapter registers itself with selectAdapter.
@@ -25,6 +37,15 @@ import "../lib/identity/zoom";
 import "../lib/identity/teams";
 import "../lib/identity/daily";
 import { DailyAudioCheck, parseDailyRoom } from "../lib/identity/daily";
+import "../lib/identity/jitsi";
+import { JitsiAdapter, JitsiMeetingTitleWatcher, parseJitsiRoom } from "../lib/identity/jitsi";
+import { installColibriSocketWatch } from "../lib/identity/jitsi-colibri";
+import {
+  JitsiDetector,
+  describeJitsiSignal,
+  hasJitsiMeetJSGlobal,
+  type JitsiSignal,
+} from "../lib/identity/jitsi-detect";
 import { platformForHost } from "../lib/site-hooks";
 
 // MAIN-world hook. Registered as a content script so the browser runs it at
@@ -57,6 +78,8 @@ export default defineContentScript({
     "https://*.zoom.us/*",
     "https://teams.microsoft.com/*",
     "https://*.daily.co/*",
+    "https://meet.jit.si/*",
+    "https://8x8.vc/*",
     // Dev harness (dev/); stripped unless WXT_DEV_LOCALHOST is set at build.
     ...(import.meta.env.WXT_DEV_LOCALHOST ? ["http://localhost/*", "http://127.0.0.1/*"] : []),
   ],
@@ -85,8 +108,25 @@ export default defineContentScript({
     // establishes the platform and the missing-adapter warning — the first
     // epoch replaces it.
     let adapter = selectAdapter(host);
-    const platform = platformForHost(host, adapter);
+    // Mutable for one transition only: a `web` page (a site the user enabled
+    // from the popup) that turns out to be Jitsi becomes `jitsi` — see
+    // watchForJitsi below and identity/jitsi-detect.ts.
+    let platform = platformForHost(host, adapter);
+    // Jitsi's local endpoint id and slot owners ride the bridge channel: an
+    // RTCDataChannel on meet.jit.si, a WebSocket on deployments configured for
+    // one (identity/jitsi-colibri.ts). Both watches are installed here, at
+    // document_start, on any page that is or may become Jitsi — a `web` page
+    // is upgraded later, and the channel opens (with the initial slot map)
+    // before that.
+    if (platform === "jitsi" || platform === "web") {
+      installColibriSocketWatch();
+      watchJvbDataChannels();
+    }
     if (!adapter) console.warn(`[ears][hook] no identity adapter for ${host} — using speaker-<n>`);
+    // The adapter for the current platform. A detected Jitsi page has no
+    // hostname match in the registry, so it is built directly.
+    const makeAdapter = (): PlatformAdapter | null =>
+      selectAdapter(host) ?? (platform === "jitsi" ? new JitsiAdapter() : null);
 
     let captureOn = false;
     let stopMeetingWatch: (() => void) | null = null;
@@ -115,6 +155,26 @@ export default defineContentScript({
       console.debug("[ears][debug][state]", snapshot);
     };
     (window as unknown as { __earsReportState?: () => void }).__earsReportState = reportDebugState;
+
+    // The popup's "Send track snapshot" button: one `track-snapshot` event in
+    // the attribution log, flushed at once so it reaches the live session's
+    // attribution.jsonl without waiting for the next sweep. Read-only.
+    const sendTrackSnapshot = (): void => {
+      try {
+        const captureIds = new Map<string, string>();
+        for (const p of captureDebugState()?.participants ?? []) {
+          if (p.sourceTrackId) captureIds.set(p.sourceTrackId, p.id);
+        }
+        const snapshot = trackSnapshot(captureIds);
+        recordAttribution({ type: "track-snapshot", t: Date.now(), ...snapshot });
+        flushAttribution();
+        console.debug("[ears][debug][track-snapshot]", snapshot);
+      } catch (err) {
+        console.debug("[ears][debug][track-snapshot] failed:", err);
+      }
+    };
+    (window as unknown as { __earsSendTrackSnapshot?: () => void }).__earsSendTrackSnapshot =
+      sendTrackSnapshot;
     // On-demand export of the attribution flight recorder's per-call ring as
     // JSONL — call from this tab's DevTools console mid- or post-call:
     //   copy(__earsExportAttribution())
@@ -139,12 +199,50 @@ export default defineContentScript({
       }
     };
 
+    const onMeetingId = (id: string): void => {
+      lastMeetingId = id;
+      perfTag("meeting", id);
+    };
+
+    // A `web` page that shows Jitsi's fingerprint is captured as Jitsi from
+    // then on: its own adapter (names), and a meeting watch (session declare)
+    // that `web` never runs. Detection normally lands within a second of load,
+    // long before the call's first peer connection, so restarting the epoch
+    // here hands over nothing. A late audio-only detection re-labels the
+    // tracks already captured (the epoch handoff replays them as `jitsi`).
+    const upgradeToJitsi = (signal: JitsiSignal): void => {
+      if (platform !== "web") return;
+      stopJitsiWatch();
+      platform = "jitsi";
+      perfTag("platform", platform);
+      setAttributionPlatform(platform);
+      console.debug(`[ears][hook] Jitsi detected on ${host}: ${describeJitsiSignal(signal)} — capturing as jitsi`);
+      if (!captureOn) return;
+      stopMeetingWatch?.();
+      adapter = makeAdapter();
+      startEpoch(platform, adapter);
+      stopMeetingWatch = startMeetingWatch(platform, onMeetingId);
+    };
+    let stopJitsiWatch: () => void = () => {};
+    if (platform === "web") stopJitsiWatch = watchForJitsi(upgradeToJitsi);
+
     window.addEventListener("message", (event: MessageEvent) => {
       if (event.source !== window) return; // only same-window
       if (!isControlEnvelope(event.data)) return;
       const msg = event.data.msg;
       if (msg.kind === "report-state") {
         reportDebugState();
+        return;
+      }
+      if (msg.kind === "send-track-snapshot") {
+        sendTrackSnapshot();
+        return;
+      }
+      if (msg.kind === "recheck-platform") {
+        if (platform !== "web") return;
+        const signal = checkJitsiNow();
+        if (signal) upgradeToJitsi(signal);
+        else console.debug(`[ears][hook] re-check on ${host}: no Jitsi signal — staying web`);
         return;
       }
       if (msg.kind === "debug-log-state") {
@@ -160,12 +258,9 @@ export default defineContentScript({
       if (captureOn) {
         // Fresh adapter for the fresh epoch — the previous epoch's teardown
         // disposed its adapter, and a disposed adapter is inert by contract.
-        adapter = selectAdapter(host);
+        adapter = makeAdapter();
         startEpoch(platform, adapter);
-        stopMeetingWatch = startMeetingWatch(platform, (id) => {
-          lastMeetingId = id;
-          perfTag("meeting", id);
-        });
+        stopMeetingWatch = startMeetingWatch(platform, onMeetingId);
         // Meet speaking-ring → per-turn device onsets for the identity
         // correlator (meet-speaking-dom.ts). Meet-only by adapter contract.
         if (platform === "meet" && adapter?.onDeviceSpeaking) {
@@ -201,13 +296,138 @@ export default defineContentScript({
         if (!captureOn) return;
         // Same per-epoch adapter rule as the real toggle path: the superseded
         // epoch's teardown disposes the adapter it was given.
-        adapter = selectAdapter(host);
+        adapter = makeAdapter();
         startEpoch(platform, adapter);
       };
       dev.__earsDevCapture = (stream, id) => __devCaptureStream(stream, id);
     }
   },
 });
+
+/** How long after `load` the network signal is watched; scripts and the
+ * library global are there from page load, so this only waits for a late
+ * join request. The audio signal is event-driven and needs no deadline. */
+const JITSI_NETWORK_WATCH_MS = 120_000;
+
+/**
+ * Watch a `web` page for Jitsi's fingerprint (identity/jitsi-detect.ts) without
+ * ever costing the page noticeably:
+ *
+ *   - Event-driven, no polling. Resources arrive through a PerformanceObserver
+ *     (only new entries, batched by the browser off the loading path); the
+ *     script list and library global are read once at DOMContentLoaded and
+ *     once at `load`, each in an idle callback; streams arrive with their
+ *     tracks (rtc-hook onRemoteAudioStream).
+ *   - Bounded. JitsiDetector caps total CPU time and resource URLs examined;
+ *     the network observer stops two minutes after load or at the cap.
+ *   - Nothing that can block: no awaits, no network, no page getters (the
+ *     global is read by property descriptor), every callback in try/catch.
+ *   - Fully torn down at the first match or when the budget runs out.
+ */
+function watchForJitsi(onDetected: (signal: JitsiSignal) => void): () => void {
+  const cleanups: Array<() => void> = [];
+  const detector = new JitsiDetector(
+    () => performance.now(),
+    (result) => {
+      for (const cleanup of cleanups.splice(0)) {
+        try {
+          cleanup();
+        } catch {
+          // teardown is best-effort
+        }
+      }
+      console.debug(
+        `[ears][hook] Jitsi detection ${result.signal ? `matched (${result.signal})` : `stopped (${result.reason})`}` +
+          ` after ${result.checks} checks, ${result.spentMs.toFixed(2)} ms`,
+      );
+      if (result.signal) onDetected(result.signal);
+    },
+  );
+
+  const idle = (fn: () => void): void => {
+    const ric = (window as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number })
+      .requestIdleCallback;
+    if (typeof ric === "function") ric(fn, { timeout: 2000 });
+    else setTimeout(fn, 0);
+  };
+
+  // Network: new resource entries only, including those buffered before now.
+  let stopNetwork: () => void = () => {};
+  try {
+    const observer = new PerformanceObserver((list) => {
+      if (!detector.active) return;
+      detector.feed({ resourceUrls: list.getEntries().map((e) => e.name) });
+      if (detector.resourcesExhausted) stopNetwork();
+    });
+    observer.observe({ type: "resource", buffered: true });
+    stopNetwork = () => observer.disconnect();
+    cleanups.push(() => stopNetwork());
+  } catch {
+    // No PerformanceObserver: the other signals still apply.
+  }
+
+  // Document: the library global and script tags, twice per page load.
+  const scanDocument = (): void =>
+    idle(() => {
+      if (!detector.active) return;
+      detector.feed({
+        hasJitsiMeetJSGlobal: hasJitsiMeetJSGlobal(window),
+        scriptSrcs: Array.from(document.scripts, (el) => el.src).filter(Boolean),
+      });
+    });
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", scanDocument, { once: true });
+    cleanups.push(() => document.removeEventListener("DOMContentLoaded", scanDocument));
+  } else {
+    scanDocument();
+  }
+  let networkDeadline: ReturnType<typeof setTimeout> | null = null;
+  const onLoad = (): void => {
+    scanDocument();
+    networkDeadline = setTimeout(() => stopNetwork(), JITSI_NETWORK_WATCH_MS);
+  };
+  if (document.readyState === "complete") onLoad();
+  else window.addEventListener("load", onLoad, { once: true });
+  cleanups.push(() => {
+    window.removeEventListener("load", onLoad);
+    if (networkDeadline !== null) clearTimeout(networkDeadline);
+  });
+
+  // Audio: each remote stream as its track arrives, plus any already live.
+  const ids = Array.from(liveTracks().values(), (r) => r.stream.id);
+  if (ids.length > 0) detector.feed({ remoteAudioStreamIds: ids });
+  if (detector.active) {
+    cleanups.push(onRemoteAudioStream((stream) => detector.feed({ remoteAudioStreamIds: [stream.id] })));
+  }
+  return () => detector.stop();
+}
+
+/**
+ * One full detection pass over the page as it is now, for the popup's
+ * re-check. Same limits as the watcher (its own JitsiDetector budget, capped
+ * inputs, no page getters); reads the current resource buffer rather than
+ * waiting for new entries.
+ */
+function checkJitsiNow(): JitsiSignal | null {
+  let signal: JitsiSignal | null = null;
+  try {
+    const detector = new JitsiDetector(
+      () => performance.now(),
+      (result) => {
+        signal = result.signal;
+      },
+    );
+    detector.feed({
+      hasJitsiMeetJSGlobal: hasJitsiMeetJSGlobal(window),
+      scriptSrcs: Array.from(document.scripts, (el) => el.src).filter(Boolean),
+      resourceUrls: performance.getEntriesByType("resource").map((e) => e.name),
+      remoteAudioStreamIds: Array.from(liveTracks().values(), (r) => r.stream.id),
+    });
+  } catch {
+    // best-effort, like the watcher
+  }
+  return signal;
+}
 
 function startEpoch(platform: Platform, adapter: PlatformAdapter | null): void {
   const epoch = claimEpoch();
@@ -252,10 +472,19 @@ const MEETING_TITLE_WATCH_MS = 60_000;
  * the background turns into a compare-and-set `session.rename`. No name found
  * sends no title at all.
  */
+/** Post a meeting start or end, and tell the attribution recorder: batches
+ * sent before the daemon has a session are dropped, so it holds them until
+ * the meeting is declared. */
+function postMeetingEvent(msg: Extract<MainMessage, { kind: "meeting-started" | "meeting-ended" }>): void {
+  postToIsolated(msg);
+  setAttributionMeetingLive(msg.kind === "meeting-started");
+}
+
 function startMeetingWatch(platform: Platform, onMeetingId?: (id: string) => void): () => void {
   if (platform === "zoom") return startZoomMeetingWatch(onMeetingId);
   if (platform === "teams") return startTeamsMeetingWatch(onMeetingId);
   if (platform === "daily") return startDailyMeetingWatch(onMeetingId);
+  if (platform === "jitsi") return startJitsiMeetingWatch(onMeetingId);
   if (platform !== "meet") return () => {};
 
   let spaceId: string | null = null;
@@ -280,7 +509,7 @@ function startMeetingWatch(platform: Platform, onMeetingId?: (id: string) => voi
     console.debug(`[ears][hook] Meet meeting id resolved: ${resolvedSpaceId}`);
     spaceId = resolvedSpaceId;
     onMeetingId?.(resolvedSpaceId);
-    postToIsolated({
+    postMeetingEvent({
       kind: "meeting-started",
       platform,
       externalMeetingId: resolvedSpaceId,
@@ -322,7 +551,7 @@ function startMeetingWatch(platform: Platform, onMeetingId?: (id: string) => voi
     clearInterval(interval);
     window.removeEventListener("message", onMessage);
     if (spaceId) {
-      postToIsolated({ kind: "meeting-ended", platform, externalMeetingId: spaceId });
+      postMeetingEvent({ kind: "meeting-ended", platform, externalMeetingId: spaceId });
     }
   };
 }
@@ -339,37 +568,93 @@ function startMeetingWatch(platform: Platform, onMeetingId?: (id: string) => voi
  * keeps that honest: only the frame that really holds the connection declares,
  * and if more than one ever does, `meetingStarted` is idempotent on the
  * external id and folds the extra ports into the one session.
+ *
+ * Names come from the page DOM (zoom-dom.ts), since no Zoom track carries an
+ * identity. The topic is watched like Teams' tab title: on `meeting-started`
+ * when known at declare, else `meeting-renamed` within a minute. The roster is
+ * scanned for the whole call, so late joiners land too; its entries go out as
+ * `participant-roster`, the same path Meet's names take. The scan reads the
+ * declaring frame and any same-origin frame around it, because the tiles need
+ * not live in the frame that holds the connection.
  */
 function startZoomMeetingWatch(onMeetingId?: (id: string) => void): () => void {
   const meetingId = parseZoomMeetingId(location.pathname);
   if (!meetingId) return () => {};
 
   let declared = false;
+  let declaredAt = 0;
+  let title: string | null = null;
+
+  const titleWatcher = new ZoomMeetingTitleWatcher((resolved, via) => {
+    // The topic can carry names; log where it came from, not what it says.
+    console.debug(`[ears][zoom] meeting topic resolved via ${via} (${resolved.length} chars)`);
+    title = resolved;
+    if (declared) {
+      postToIsolated({ kind: "meeting-renamed", platform: "zoom", externalMeetingId: meetingId, title: resolved });
+    }
+  });
+  const rosterWatcher = new ZoomRosterWatcher(
+    (entries) => postToIsolated({ kind: "participant-roster", platform: "zoom", entries }),
+    (line) => console.debug(`[ears][zoom] ${line}`),
+  );
+
   const declare = (): boolean => {
     if (declared) return true;
     if (livePeerConnections().size === 0) return false;
     declared = true;
+    declaredAt = Date.now();
     onMeetingId?.(meetingId);
-    postToIsolated({ kind: "meeting-started", platform: "zoom", externalMeetingId: meetingId });
+    postMeetingEvent({
+      kind: "meeting-started",
+      platform: "zoom",
+      externalMeetingId: meetingId,
+      ...(title ? { title } : {}),
+    });
     console.debug(`[ears][hook] Zoom meeting declared: ${meetingId}`);
     return true;
   };
 
-  let interval: ReturnType<typeof setInterval> | null = null;
-  // Already connected (re-injection mid-call) declares immediately; otherwise
-  // poll until the connection comes up.
-  if (!declare()) {
-    interval = setInterval(() => {
-      if (declare() && interval !== null) clearInterval(interval);
-    }, MEETING_ID_POLL_MS);
-  }
+  const tick = (): void => {
+    const docs = zoomDocuments();
+    // Every frame, every tick: the field can sit in a frame other than this
+    // one, and comes back on a rejoin. One querySelector per frame.
+    rosterWatcher.observePreJoin(docs);
+    // The topic is scanned first so one already up at join declares with it.
+    if (!titleWatcher.title && (!declared || Date.now() - declaredAt < MEETING_TITLE_WATCH_MS)) {
+      titleWatcher.poll(docs, rosterWatcher.ownNameHint);
+    }
+    if (declare()) rosterWatcher.poll(docs);
+  };
+
+  // Runs for the whole call: before the connection it waits to declare, after
+  // it keeps the roster current. Already connected (re-injection mid-call)
+  // declares on the first tick.
+  tick();
+  const interval = setInterval(tick, MEETING_ID_POLL_MS);
 
   return () => {
-    if (interval !== null) clearInterval(interval);
+    clearInterval(interval);
     if (declared) {
-      postToIsolated({ kind: "meeting-ended", platform: "zoom", externalMeetingId: meetingId });
+      postMeetingEvent({ kind: "meeting-ended", platform: "zoom", externalMeetingId: meetingId });
     }
   };
+}
+
+/** This frame's document plus its parent's and its iframes', where the browser
+ * lets this frame read them (same origin). Cross-origin frames are skipped. */
+function zoomDocuments(): Document[] {
+  const docs = new Set<Document>([document]);
+  const add = (get: () => Document | null | undefined): void => {
+    try {
+      const doc = get();
+      if (doc) docs.add(doc);
+    } catch {
+      // cross-origin: not readable, and not needed
+    }
+  };
+  if (window.parent !== window) add(() => window.parent.document);
+  for (const frame of document.querySelectorAll("iframe")) add(() => frame.contentDocument);
+  return [...docs];
 }
 
 const DAILY_CHECK_MS = 2000;
@@ -399,26 +684,10 @@ function startDailyMeetingWatch(onMeetingId?: (id: string) => void): () => void 
     if (!declared && pcs > 0) {
       declared = true;
       onMeetingId?.(room);
-      postToIsolated({ kind: "meeting-started", platform: "daily", externalMeetingId: room });
+      postMeetingEvent({ kind: "meeting-started", platform: "daily", externalMeetingId: room });
       console.debug(`[ears][daily] meeting declared: ${room}`);
     }
-    const elementTrackIds: string[] = [];
-    for (const el of document.querySelectorAll("audio,video")) {
-      const stream = (el as HTMLMediaElement).srcObject;
-      if (stream instanceof MediaStream) {
-        for (const t of stream.getAudioTracks()) elementTrackIds.push(t.id);
-      }
-    }
-    const { log, warn } = check.observe(
-      {
-        peerConnections: pcs,
-        hookedTrackIds: [...liveTracks().keys()].map((t) => t.id),
-        elementTrackIds,
-      },
-      Date.now(),
-    );
-    if (log) console.debug(`[ears][daily] ${log}`);
-    if (warn) console.warn(`[ears][daily] ${warn}`);
+    observeAudioCheck(check, pcs, "daily");
   };
 
   tick();
@@ -426,7 +695,100 @@ function startDailyMeetingWatch(onMeetingId?: (id: string) => void): () => void 
   return () => {
     clearInterval(interval);
     if (declared) {
-      postToIsolated({ kind: "meeting-ended", platform: "daily", externalMeetingId: room });
+      postMeetingEvent({ kind: "meeting-ended", platform: "daily", externalMeetingId: room });
+    }
+  };
+}
+
+/** Audio tracks attached to `<audio>`/`<video>` elements — what the page plays. */
+function playedAudioTrackIds(): string[] {
+  const ids: string[] = [];
+  for (const el of document.querySelectorAll("audio,video")) {
+    const stream = (el as HTMLMediaElement).srcObject;
+    if (stream instanceof MediaStream) {
+      for (const t of stream.getAudioTracks()) ids.push(t.id);
+    }
+  }
+  return ids;
+}
+
+/** One tick of the played-but-unhooked audio check, logged under `tag`. */
+function observeAudioCheck(check: DailyAudioCheck, pcs: number, tag: string): void {
+  const { log, warn } = check.observe(
+    {
+      peerConnections: pcs,
+      hookedTrackIds: [...liveTracks().keys()].map((t) => t.id),
+      elementTrackIds: playedAudioTrackIds(),
+    },
+    Date.now(),
+  );
+  if (log) console.debug(`[ears][${tag}] ${log}`);
+  if (warn) console.warn(`[ears][${tag}] ${warn}`);
+}
+
+/**
+ * Jitsi meeting start/end marking, plus the meeting name and the audio check.
+ * The room is in the URL (identity/jitsi.ts parseJitsiRoom), so this is the
+ * Zoom/Daily shape: declare only once a peer connection is live. That gate
+ * matters more here than anywhere — the pre-join screen and the lobby sit on
+ * the room's own URL, and Jicofo opens no media session while you are alone in
+ * the room, so the first connection is the first proof of an actual call.
+ *
+ * The URL is re-read each tick because Jitsi is a single-page app. The name
+ * follows Meet's early/late split: known at declare it rides on
+ * `meeting-started`, found later it goes out as `meeting-renamed`.
+ *
+ * Hanging up navigates away (close page or welcome page), so the tab-gone path
+ * ends the session; a P2P↔bridge switch replaces one connection while the
+ * other stays up, so the call never looks over in between.
+ */
+function startJitsiMeetingWatch(onMeetingId?: (id: string) => void): () => void {
+  const check = new DailyAudioCheck("Jitsi");
+  let declared: string | null = null;
+  let declaredAt = 0;
+  let title: string | null = null;
+  let titleDone = false;
+
+  const titleWatcher = new JitsiMeetingTitleWatcher((resolved) => {
+    console.debug(`[ears][jitsi] meeting name resolved: ${resolved}`);
+    title = resolved;
+    if (declared) {
+      postToIsolated({ kind: "meeting-renamed", platform: "jitsi", externalMeetingId: declared, title: resolved });
+    }
+  });
+
+  const tick = (): void => {
+    const pcs = livePeerConnections().size;
+    if (pcs > 0) {
+      if (!titleDone) titleWatcher.poll(document);
+      if (!declared) {
+        const room = parseJitsiRoom(location.href);
+        if (room) {
+          declared = room;
+          declaredAt = Date.now();
+          onMeetingId?.(room);
+          postMeetingEvent({
+            kind: "meeting-started",
+            platform: "jitsi",
+            externalMeetingId: room,
+            ...(title ? { title } : {}),
+          });
+          console.debug(`[ears][jitsi] meeting declared: ${room}`);
+        }
+      }
+      if (declared && (titleWatcher.title || Date.now() - declaredAt > MEETING_TITLE_WATCH_MS)) {
+        titleDone = true;
+      }
+    }
+    observeAudioCheck(check, pcs, "jitsi");
+  };
+
+  tick();
+  const interval = setInterval(tick, DAILY_CHECK_MS);
+  return () => {
+    clearInterval(interval);
+    if (declared) {
+      postMeetingEvent({ kind: "meeting-ended", platform: "jitsi", externalMeetingId: declared });
     }
   };
 }
@@ -476,7 +838,7 @@ function startTeamsMeetingWatch(onMeetingId?: (id: string) => void): () => void 
     declared = threadId;
     declaredAt = Date.now();
     onMeetingId?.(threadId);
-    postToIsolated({
+    postMeetingEvent({
       kind: "meeting-started",
       platform: "teams",
       externalMeetingId: threadId,
@@ -520,7 +882,7 @@ function startTeamsMeetingWatch(onMeetingId?: (id: string) => void): () => void 
   return () => {
     if (interval !== null) clearInterval(interval);
     if (declared) {
-      postToIsolated({ kind: "meeting-ended", platform: "teams", externalMeetingId: declared });
+      postMeetingEvent({ kind: "meeting-ended", platform: "teams", externalMeetingId: declared });
     }
   };
 }

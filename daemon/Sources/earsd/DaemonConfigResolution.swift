@@ -136,6 +136,7 @@ enum DaemonConfigResolution {
       controlWebSocket: resolveControlWebSocket(earsd),
       sessionIngestCloseGraceSeconds: Double(
         int(sessionsTable, "ingest_close_grace_s", default: 120)),
+      sessionRejoinHoldSeconds: Double(int(sessionsTable, "rejoin_hold_s", default: 60)),
       browserSessionLocalSources: browserSessionLocalSources,
       detection: DetectionSettings(
         enabled: bool(detectionTable, "enabled", default: true),

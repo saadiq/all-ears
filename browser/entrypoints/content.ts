@@ -4,15 +4,23 @@ import {
   CAPTURE_ENABLED_KEY,
   DEBUG_LOG_KEY,
   DEBUG_REPORT_KEY,
+  DEBUG_SNAPSHOT_KEY,
   PERF_DETAIL_KEY,
   PERF_ENABLED_KEY,
   resolveCaptureToggleState,
   resolvePerfDetailState,
   resolvePerfToggleState,
 } from "../lib/capture-toggle";
-import { createBatcher, installConsoleTap } from "../lib/debug-log";
+import {
+  CallGate,
+  isCallLive,
+  isUrgentLog,
+  MAX_HELD_LOG_ENTRIES,
+  MAX_HELD_PERF_RECORDS,
+} from "../lib/call-gate";
+import { createBatcher, installConsoleTap, type LogEntry } from "../lib/debug-log";
 import { ReconnectingPort } from "../lib/pcm-port";
-import { Counter, Histogram, PerfCollector } from "../lib/perf";
+import { Counter, Histogram, PerfCollector, type PerfRecord } from "../lib/perf";
 import { isMainEnvelope, postToMain } from "../lib/protocol";
 import {
   emptyRelayState,
@@ -41,6 +49,10 @@ export default defineContentScript({
     "https://teams.microsoft.com/*",
     // Daily's call frame (Cal Video and other embeds) — see identity/daily.ts.
     "https://*.daily.co/*",
+    // Hosted Jitsi Meet — see identity/jitsi.ts. Embeds of it (the IFrame API)
+    // are reached through allFrames.
+    "https://meet.jit.si/*",
+    "https://8x8.vc/*",
     ...(import.meta.env.WXT_DEV_LOCALHOST ? ["http://localhost/*", "http://127.0.0.1/*"] : []),
   ],
   runAt: "document_start",
@@ -63,13 +75,25 @@ export default defineContentScript({
       .get(CAPTURE_ENABLED_KEY)
       .then((v) => publishToggle((v as Record<string, unknown>)[CAPTURE_ENABLED_KEY]))
       .catch(() => publishToggle(undefined)); // unreadable ⇒ default (on)
-    // Debug logging: tap this isolated world's console straight to the
-    // background store, and mirror the flag into the MAIN world (which can't
-    // read storage) so the hook taps too. Entries are batched to one message
-    // per second rather than one per line.
-    const relayLog = createBatcher((entries) =>
-      browser.runtime.sendMessage({ kind: "log-batch", entries }).catch(() => {}),
+    // Log and perf batches to the background pass the call gate (call-gate.ts):
+    // forwarded while a call is live, held in the page otherwise, so an idle
+    // meeting tab never wakes the service worker.
+    const gate = new CallGate();
+    const logOut = gate.forwarder<LogEntry>(
+      (entries) => void browser.runtime.sendMessage({ kind: "log-batch", entries }).catch(() => {}),
+      MAX_HELD_LOG_ENTRIES,
     );
+    const perfOut = gate.forwarder<PerfRecord>(
+      (records) => void browser.runtime.sendMessage({ kind: "perf-batch", records }).catch(() => {}),
+      MAX_HELD_PERF_RECORDS,
+    );
+    const forwardLog = (entries: LogEntry[]): void => logOut.push(entries, isUrgentLog(entries));
+
+    // Debug logging: tap this isolated world's console to the background store,
+    // and mirror the flag into the MAIN world (which can't read storage) so the
+    // hook taps too. Entries are batched to one message per second rather than
+    // one per line.
+    const relayLog = createBatcher(forwardLog);
     let relayUntap: (() => void) | null = null;
     const setDebugLogging = (on: boolean): void => {
       postToMain({ kind: "debug-log-state", enabled: on });
@@ -90,9 +114,7 @@ export default defineContentScript({
     // This world both relays the MAIN world's records and collects its own: the
     // base64 hop below runs here, on the same thread as the page, so its cost
     // belongs in the same picture as the capture path's.
-    const perf = new PerfCollector("relay", (records) =>
-      browser.runtime.sendMessage({ kind: "perf-batch", records }).catch(() => {}),
-    );
+    const perf = new PerfCollector("relay", (records) => perfOut.push(records));
     const relayGroup = perf.group("relay");
     const relayMetrics: RelayMetrics = {
       encode: relayGroup.histogram("encode"),
@@ -126,12 +148,19 @@ export default defineContentScript({
       })
       .catch(() => applyPerfState(true, false)); // unreadable ⇒ tier 1 default
 
+    // The popup asks the active tab to re-run platform detection when it
+    // opens. Fire-and-forget: the result shows up as session status.
+    browser.runtime.onMessage?.addListener?.((msg: unknown) => {
+      if ((msg as { kind?: unknown } | null)?.kind === "recheck-platform") postToMain({ kind: "recheck-platform" });
+    });
+
     browser.storage.local.onChanged?.addListener?.((changes) => {
       const c = changes[CAPTURE_ENABLED_KEY];
       if (c) publishToggle(c.newValue);
       // The popup's "Report state" button writes a fresh nonce here; nudge the
       // MAIN world to dump its state to this tab's console.
       if (changes[DEBUG_REPORT_KEY]) postToMain({ kind: "report-state" });
+      if (changes[DEBUG_SNAPSHOT_KEY]) postToMain({ kind: "send-track-snapshot" });
       const dl = changes[DEBUG_LOG_KEY];
       if (dl) setDebugLogging(dl.newValue === true);
       if (changes[PERF_ENABLED_KEY] || changes[PERF_DETAIL_KEY]) {
@@ -172,7 +201,10 @@ export default defineContentScript({
     // the new state, execute the effect plan against the chrome surfaces.
     const sinks: RelaySinks = {
       post: (msg) => port.post(msg),
-      sendRuntimeMessage: (msg) => void browser.runtime.sendMessage(msg).catch(() => {}),
+      sendRuntimeMessage: (msg) => {
+        if (msg.kind === "log-batch") forwardLog(msg.entries);
+        else perfOut.push(msg.records);
+      },
       tagPlatform: (platform) => perf.tag("platform", platform),
       metrics: relayMetrics,
     };
@@ -184,6 +216,9 @@ export default defineContentScript({
         now: () => performance.now(),
       });
       state = next;
+      // Open the gate before running the effects, so a call's first lines
+      // ship with the held pre-call context rather than being held themselves.
+      gate.setLive(isCallLive(state));
       runRelayEffects(effects, sinks);
     });
   },
